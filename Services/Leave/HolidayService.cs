@@ -3,11 +3,14 @@ using EmployeeManagement.Api.DTOs.Leave.Holiday;
 using EmployeeManagement.Api.Interfaces.Leave;
 using EmployeeManagement.Api.Models;
 using EmployeeManagement.Api.Models.Responses;
+using EmployeeManagement.Api.Services.Interfaces;
 using Microsoft.EntityFrameworkCore;
 
 namespace EmployeeManagement.Api.Services.Leave;
 
-public class HolidayService(AppDbContext context) : IHolidayService
+public class HolidayService(
+    AppDbContext context,
+    IBusinessTimeService businessTime) : IHolidayService
 {
     public async Task<ApiResponse<List<HolidayResponseDto>>> GetByYearAsync(int year)
     {
@@ -59,7 +62,7 @@ public class HolidayService(AppDbContext context) : IHolidayService
             Date = dto.Date,
             Description = dto.Description?.Trim(),
             IsActive = true,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = businessTime.UtcNow
         };
 
         context.Holidays.Add(holiday);
@@ -75,7 +78,13 @@ public class HolidayService(AppDbContext context) : IHolidayService
         {
             return ApiResponse<HolidayResponseDto>.Error("Holiday not found.", statusCode: 404);
         }
-        var duplicateExists = await context.Holidays.AnyAsync(x => x.Id != id && x.Date == dto.Date && x.IsActive && !x.IsDeleted);
+
+        var duplicateExists = await context.Holidays.AnyAsync(x =>
+            x.Id != id &&
+            x.Date == dto.Date &&
+            x.IsActive &&
+            !x.IsDeleted);
+
         if (duplicateExists)
         {
             return ApiResponse<HolidayResponseDto>.Error("An active holiday already exists for this date.", statusCode: 409);
@@ -85,10 +94,13 @@ public class HolidayService(AppDbContext context) : IHolidayService
         holiday.Date = dto.Date;
         holiday.Description = dto.Description?.Trim();
         holiday.IsActive = dto.IsActive;
-        holiday.UpdatedAt = DateTime.UtcNow;
+        holiday.UpdatedAt = businessTime.UtcNow;
 
         await context.SaveChangesAsync();
-        return ApiResponse<HolidayResponseDto>.Success(MapToResponse(holiday), "Holiday updated successfully.");
+
+        return ApiResponse<HolidayResponseDto>.Success(
+            MapToResponse(holiday),
+            "Holiday updated successfully.");
     }
 
     public async Task<ApiResponse<int?>> DeleteAsync(int id)
@@ -101,7 +113,7 @@ public class HolidayService(AppDbContext context) : IHolidayService
 
         holiday.IsDeleted = true;
         holiday.IsActive = false;
-        holiday.UpdatedAt = DateTime.UtcNow;
+        holiday.UpdatedAt = businessTime.UtcNow;
 
         await context.SaveChangesAsync();
         return ApiResponse<int?>.Success(holiday.Id, "Holiday deleted successfully.");

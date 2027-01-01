@@ -3,6 +3,7 @@ using EmployeeManagement.Api.DTOs.Leave.LeaveApproval;
 using EmployeeManagement.Api.DTOs.Leave.LeaveApplication;
 using EmployeeManagement.Api.Interfaces.Leave;
 using EmployeeManagement.Api.Models;
+using EmployeeManagement.Api.Services.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using EmployeeManagement.Api.Models.Responses;
 using System.Security.Claims;
@@ -10,7 +11,7 @@ using System.Data;
 
 namespace EmployeeManagement.Api.Services.Leave;
 
-public class LeaveApprovalService(AppDbContext context, IHttpContextAccessor httpContextAccessor) : ILeaveApprovalService
+public class LeaveApprovalService(AppDbContext context, IHttpContextAccessor httpContextAccessor, IBusinessTimeService businessTime) : ILeaveApprovalService
 {
     private int? GetCurrentUserId()
     {
@@ -49,7 +50,7 @@ public class LeaveApprovalService(AppDbContext context, IHttpContextAccessor htt
             return ApiResponse<LeaveApplicationResponseDto>.Error(adjustmentError, statusCode: 409);
         }
 
-        var now = DateTime.UtcNow;
+        var now = businessTime.UtcNow;
         application.Status = LeaveApplicationStatus.Approved;
         application.UpdatedAt = now;
         application.UpdatedBy = userId.Value;
@@ -95,7 +96,7 @@ public class LeaveApprovalService(AppDbContext context, IHttpContextAccessor htt
             return ApiResponse<LeaveApplicationResponseDto>.Error(adjustmentError, statusCode: 409);
         }
 
-        var now = DateTime.UtcNow;
+        var now = businessTime.UtcNow;
         application.Status = LeaveApplicationStatus.Rejected;
         application.UpdatedAt = now;
         application.UpdatedBy = userId.Value;
@@ -153,7 +154,7 @@ public class LeaveApprovalService(AppDbContext context, IHttpContextAccessor htt
             return ApiResponse<LeaveApplicationResponseDto>.Error(adjustmentError, statusCode: 409);
         }
 
-        var now = DateTime.UtcNow;
+        var now = businessTime.UtcNow;
 
         application.Status = LeaveApplicationStatus.Cancelled;
         application.UpdatedAt = now;
@@ -220,7 +221,7 @@ public class LeaveApprovalService(AppDbContext context, IHttpContextAccessor htt
             }
         }
 
-        var now = DateTime.UtcNow;
+        var now = businessTime.UtcNow;
         foreach (var allocation in allocations)
         {
             var balance = allocation.EmployeeLeaveBalance;

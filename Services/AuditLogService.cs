@@ -4,14 +4,17 @@ using EmployeeManagement.Api.DTOs;
 using EmployeeManagement.Api.Models;
 using EmployeeManagement.Api.Models.Responses;
 using EmployeeManagement.Api.Services;
+using EmployeeManagement.Api.Services.Interfaces;
 using Microsoft.EntityFrameworkCore;
 
 public class AuditLogService : IAuditLogService
 {
     private readonly AppDbContext _context;
-    public AuditLogService(AppDbContext context)
+    private readonly IBusinessTimeService _businessTime;
+    public AuditLogService(AppDbContext context, IBusinessTimeService businessTime)
     {
         _context = context;
+        _businessTime = businessTime;
     }
 
     public async Task LogAsync(
@@ -34,7 +37,7 @@ public class AuditLogService : IAuditLogService
             NewValues = newValues is null
                 ? null
                 : JsonSerializer.Serialize(newValues),
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _businessTime.UtcNow
         };
 
         _context.AuditLogs.Add(auditLog);

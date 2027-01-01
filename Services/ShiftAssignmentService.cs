@@ -14,13 +14,16 @@ public class ShiftAssignmentService : IShiftAssignmentService
 {
     private readonly AppDbContext _context;
     private readonly IHttpContextAccessor _httpContextAccessor;
+    private readonly IBusinessTimeService _businessTime;
 
     public ShiftAssignmentService(
         AppDbContext context,
-        IHttpContextAccessor httpContextAccessor)
+        IHttpContextAccessor httpContextAccessor,
+        IBusinessTimeService businessTime)
     {
         _context = context;
         _httpContextAccessor = httpContextAccessor;
+        _businessTime = businessTime;
     }
 
     private int? CurrentUserId
@@ -52,7 +55,6 @@ public class ShiftAssignmentService : IShiftAssignmentService
                 return result;
 
             await transaction.CommitAsync();
-
             return result;
         }
         catch
@@ -68,19 +70,13 @@ public class ShiftAssignmentService : IShiftAssignmentService
         string? reviewRemarks)
     {
         if (shiftChangeRequestId <= 0)
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Invalid shift change request ID.");
-        }
 
         if (reviewerId <= 0)
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Invalid reviewer.");
-        }
 
         if (reviewRemarks?.Length > 500)
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Review remarks cannot exceed 500 characters.");
-        }
 
         await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
@@ -89,14 +85,10 @@ public class ShiftAssignmentService : IShiftAssignmentService
             var request = await _context.ShiftChangeRequests.FirstOrDefaultAsync(x => x.Id == shiftChangeRequestId);
 
             if (request is null)
-            {
                 return ApiResponse<ShiftAssignmentResponseDto>.Error("Shift change request not found.", statusCode: 404);
-            }
 
             if (request.Status != ShiftChangeRequestStatus.Pending)
-            {
                 return ApiResponse<ShiftAssignmentResponseDto>.Error("Only pending requests can be approved.");
-            }
 
             var dto = new ShiftAssignmentCreateDto
             {
@@ -106,12 +98,15 @@ public class ShiftAssignmentService : IShiftAssignmentService
                 Remarks = $"Approved shift change request #{request.Id}"
             };
 
-            var result = await ApplyChangeWithinTransactionAsync(dto, ShiftAssignmentChangeSource.ApprovedRequest, request.Id);
+            var result = await ApplyChangeWithinTransactionAsync(
+                dto,
+                ShiftAssignmentChangeSource.ApprovedRequest,
+                request.Id);
 
             if (result.Data is null)
                 return result;
 
-            var now = DateTime.UtcNow;
+            var now = _businessTime.UtcNow;
 
             request.Status = ShiftChangeRequestStatus.Approved;
             request.ReviewedAt = now;
@@ -119,7 +114,6 @@ public class ShiftAssignmentService : IShiftAssignmentService
             request.ReviewRemarks = reviewRemarks?.Trim();
 
             await _context.SaveChangesAsync();
-
             await transaction.CommitAsync();
 
             return result;
@@ -137,31 +131,21 @@ public class ShiftAssignmentService : IShiftAssignmentService
         int? shiftChangeRequestId = null)
     {
         if (dto.EmployeeId <= 0)
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Please select a valid employee.");
-        }
 
         if (dto.ShiftId <= 0)
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Please select a valid shift.");
-        }
 
         if (dto.EffectiveFrom == default)
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Effective from date is required.");
-        }
 
         var remarks = dto.Remarks?.Trim();
 
         if (remarks?.Length > 500)
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Remarks cannot exceed 500 characters.");
-        }
 
         if (!Enum.IsDefined(source))
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Invalid assignment change source.");
-        }
 
         if (source == ShiftAssignmentChangeSource.ApprovedRequest && shiftChangeRequestId is null or <= 0)
         {
@@ -172,17 +156,13 @@ public class ShiftAssignmentService : IShiftAssignmentService
             .AnyAsync(x => x.Id == dto.EmployeeId && x.IsActive && !x.IsDeleted);
 
         if (!employeeExists)
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Employee not found or inactive.", statusCode: 404);
-        }
 
         var shiftExists = await _context.Shifts
             .AnyAsync(x => x.Id == dto.ShiftId && x.IsActive && !x.IsDeleted);
 
         if (!shiftExists)
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Shift not found or inactive.", statusCode: 404);
-        }
 
         var assignments = await _context.EmployeeShiftAssignments
             .Where(x => x.EmployeeId == dto.EmployeeId)
@@ -195,8 +175,7 @@ public class ShiftAssignmentService : IShiftAssignmentService
         var previousAssignment = assignments
             .Where(x =>
                 x.EffectiveFrom < dto.EffectiveFrom &&
-                (x.EffectiveTo == null ||
-                x.EffectiveTo >= dto.EffectiveFrom))
+                (x.EffectiveTo == null || x.EffectiveTo >= dto.EffectiveFrom))
             .OrderByDescending(x => x.EffectiveFrom)
             .FirstOrDefault();
 
@@ -205,7 +184,7 @@ public class ShiftAssignmentService : IShiftAssignmentService
             .OrderBy(x => x.EffectiveFrom)
             .FirstOrDefault();
 
-        var now = DateTime.UtcNow;
+        var now = _businessTime.UtcNow;
         var currentUserId = CurrentUserId;
 
         ShiftAssignment assignment;
@@ -221,7 +200,6 @@ public class ShiftAssignmentService : IShiftAssignmentService
             var previousShiftId = exactAssignment.ShiftId;
             var previousEffectiveTo = exactAssignment.EffectiveTo;
 
-            // Preserve the existing effective date range.
             exactAssignment.ShiftId = dto.ShiftId;
             exactAssignment.Remarks = remarks;
             exactAssignment.UpdatedAt = now;
@@ -252,7 +230,6 @@ public class ShiftAssignmentService : IShiftAssignmentService
                 previousShiftId = previousAssignment.ShiftId;
 
                 previousAssignment.EffectiveTo = dto.EffectiveFrom.AddDays(-1);
-
                 previousAssignment.UpdatedAt = now;
                 previousAssignment.UpdatedBy = currentUserId;
 
@@ -307,15 +284,15 @@ public class ShiftAssignmentService : IShiftAssignmentService
             .Include(x => x.Shift)
             .FirstAsync(x => x.Id == assignment.Id);
 
-        return ApiResponse<ShiftAssignmentResponseDto>.Success(MapToResponse(result), "Shift assignment updated successfully.");
+        return ApiResponse<ShiftAssignmentResponseDto>.Success(
+            MapToResponse(result),
+            "Shift assignment updated successfully.");
     }
 
     public async Task<ApiResponse<List<ShiftAssignmentResponseDto>>> GetHistoryAsync(int employeeId)
     {
         if (employeeId <= 0)
-        {
             return ApiResponse<List<ShiftAssignmentResponseDto>>.Error("Invalid employee ID.");
-        }
 
         var assignments = await _context.EmployeeShiftAssignments
             .AsNoTracking()
@@ -332,11 +309,9 @@ public class ShiftAssignmentService : IShiftAssignmentService
     public async Task<ApiResponse<ShiftAssignmentResponseDto>> GetCurrentAsync(int employeeId, DateOnly? date)
     {
         if (employeeId <= 0)
-        {
             return ApiResponse<ShiftAssignmentResponseDto>.Error("Invalid employee ID.");
-        }
 
-        var targetDate = date ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        var targetDate = date ?? _businessTime.Today;
 
         var assignment = await _context.EmployeeShiftAssignments
             .AsNoTracking()
@@ -345,8 +320,7 @@ public class ShiftAssignmentService : IShiftAssignmentService
             .Where(x =>
                 x.EmployeeId == employeeId &&
                 x.EffectiveFrom <= targetDate &&
-                (x.EffectiveTo == null ||
-                 x.EffectiveTo >= targetDate))
+                (x.EffectiveTo == null || x.EffectiveTo >= targetDate))
             .OrderByDescending(x => x.EffectiveFrom)
             .FirstOrDefaultAsync();
 
@@ -380,18 +354,13 @@ public class ShiftAssignmentService : IShiftAssignmentService
             .Include(x => x.Shift)
             .Where(x =>
                 x.EffectiveFrom <= dto.ToDate &&
-                (x.EffectiveTo == null ||
-                 x.EffectiveTo >= dto.FromDate));
+                (x.EffectiveTo == null || x.EffectiveTo >= dto.FromDate));
 
         if (dto.EmployeeId.HasValue)
-        {
             query = query.Where(x => x.EmployeeId == dto.EmployeeId.Value);
-        }
 
         if (dto.ShiftId.HasValue)
-        {
             query = query.Where(x => x.ShiftId == dto.ShiftId.Value);
-        }
 
         var assignments = await query
             .OrderBy(x => x.Employee.Name)
@@ -404,9 +373,7 @@ public class ShiftAssignmentService : IShiftAssignmentService
     public async Task<ApiResponse<List<ShiftAssignmentHistoryResponseDto>>> GetAuditHistoryAsync(int employeeId)
     {
         if (employeeId <= 0)
-        {
             return ApiResponse<List<ShiftAssignmentHistoryResponseDto>>.Error("Invalid employee ID.");
-        }
 
         var history = await _context.ShiftAssignmentHistories
             .AsNoTracking()
@@ -419,27 +386,26 @@ public class ShiftAssignmentService : IShiftAssignmentService
             .ToListAsync();
 
         var result = history.Select(x => new ShiftAssignmentHistoryResponseDto
-            {
-                Id = x.Id,
-                EmployeeId = x.EmployeeId,
-                EmployeeName = x.Employee.Name,
-                ShiftAssignmentId = x.ShiftAssignmentId,
-                PreviousShiftId = x.PreviousShiftId,
-                PreviousShiftName = x.PreviousShift?.Name,
-                PreviousShiftCode = x.PreviousShift?.Code,
-                NewShiftId = x.NewShiftId,
-                NewShiftName = x.NewShift.Name,
-                NewShiftCode = x.NewShift.Code,
-                EffectiveFrom = x.EffectiveFrom,
-                PreviousEffectiveTo = x.PreviousEffectiveTo,
-                NewEffectiveTo = x.NewEffectiveTo,
-                Source = x.Source,
-                ShiftChangeRequestId = x.ShiftChangeRequestId,
-                Remarks = x.Remarks,
-                ChangedAt = x.ChangedAt,
-                ChangedBy = x.ChangedBy
-            })
-            .ToList();
+        {
+            Id = x.Id,
+            EmployeeId = x.EmployeeId,
+            EmployeeName = x.Employee.Name,
+            ShiftAssignmentId = x.ShiftAssignmentId,
+            PreviousShiftId = x.PreviousShiftId,
+            PreviousShiftName = x.PreviousShift?.Name,
+            PreviousShiftCode = x.PreviousShift?.Code,
+            NewShiftId = x.NewShiftId,
+            NewShiftName = x.NewShift.Name,
+            NewShiftCode = x.NewShift.Code,
+            EffectiveFrom = x.EffectiveFrom,
+            PreviousEffectiveTo = x.PreviousEffectiveTo,
+            NewEffectiveTo = x.NewEffectiveTo,
+            Source = x.Source,
+            ShiftChangeRequestId = x.ShiftChangeRequestId,
+            Remarks = x.Remarks,
+            ChangedAt = x.ChangedAt,
+            ChangedBy = x.ChangedBy
+        }).ToList();
 
         return ApiResponse<List<ShiftAssignmentHistoryResponseDto>>.Success(result, "Shift assignment audit history retrieved successfully.");
     }
@@ -456,21 +422,20 @@ public class ShiftAssignmentService : IShiftAssignmentService
         string? remarks)
     {
         _context.ShiftAssignmentHistories.Add(new ShiftAssignmentHistory
-            {
-                ShiftAssignment = assignment,
-                EmployeeId = assignment.EmployeeId,
-                PreviousShiftId = previousShiftId,
-                NewShiftId = newShiftId,
-                EffectiveFrom = effectiveFrom,
-                PreviousEffectiveTo = previousEffectiveTo,
-                NewEffectiveTo = newEffectiveTo,
-                Source = source,
-                ShiftChangeRequestId = shiftChangeRequestId,
-                Remarks = remarks,
-                ChangedAt = DateTime.UtcNow,
-                ChangedBy = CurrentUserId
-            }
-        );
+        {
+            ShiftAssignment = assignment,
+            EmployeeId = assignment.EmployeeId,
+            PreviousShiftId = previousShiftId,
+            NewShiftId = newShiftId,
+            EffectiveFrom = effectiveFrom,
+            PreviousEffectiveTo = previousEffectiveTo,
+            NewEffectiveTo = newEffectiveTo,
+            Source = source,
+            ShiftChangeRequestId = shiftChangeRequestId,
+            Remarks = remarks,
+            ChangedAt = _businessTime.UtcNow,
+            ChangedBy = CurrentUserId
+        });
     }
 
     private static ShiftAssignmentResponseDto MapToResponse(ShiftAssignment assignment)
