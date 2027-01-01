@@ -7,11 +7,12 @@ using EmployeeManagement.Api.DTOs.Leave.LeaveApproval;
 using EmployeeManagement.Api.Interfaces.Leave;
 using EmployeeManagement.Api.Models;
 using EmployeeManagement.Api.Models.Responses;
+using EmployeeManagement.Api.Services.Interfaces;
 using Microsoft.EntityFrameworkCore;
 
 namespace EmployeeManagement.Api.Services.Leave;
 
-public class LeaveApplicationService(AppDbContext context, IWorkingDayCalculator workingDayCalculator, IHttpContextAccessor httpContextAccessor) : ILeaveApplicationService
+public class LeaveApplicationService(AppDbContext context, IWorkingDayCalculator workingDayCalculator, IHttpContextAccessor httpContextAccessor, IBusinessTimeService businessTime) : ILeaveApplicationService
 {
     private int? GetCurrentUserId()
     {
@@ -59,7 +60,7 @@ public class LeaveApplicationService(AppDbContext context, IWorkingDayCalculator
             if (allocations.Error != null)
                 return ApiResponse<LeaveApplicationResponseDto>.Error(allocations.Error, statusCode: 400);
 
-            var now = DateTime.UtcNow;
+            var now = businessTime.UtcNow;
             var application = new LeaveApplication
             {
                 EmployeeId = employee.Id,
@@ -174,7 +175,7 @@ public class LeaveApplicationService(AppDbContext context, IWorkingDayCalculator
             foreach (var allocation in application.BalanceAllocations)
             {
                 allocation.EmployeeLeaveBalance.PendingDays -= allocation.Days;
-                allocation.EmployeeLeaveBalance.UpdatedAt = DateTime.UtcNow;
+                allocation.EmployeeLeaveBalance.UpdatedAt = businessTime.UtcNow;
             }
 
             var newAllocations = await CalculateAllocationsAsync(application.EmployeeId, leaveType, dto.StartDate, dto.EndDate, dto.IsHalfDay);
@@ -191,7 +192,7 @@ public class LeaveApplicationService(AppDbContext context, IWorkingDayCalculator
                 foreach (var allocation in newAllocations.Items)
                 {
                     allocation.Balance.PendingDays += allocation.Days;
-                    allocation.Balance.UpdatedAt = DateTime.UtcNow;
+                    allocation.Balance.UpdatedAt = businessTime.UtcNow;
                     application.BalanceAllocations.Add(new LeaveApplicationBalanceAllocation {
                         EmployeeLeaveBalanceId = allocation.Balance.Id,
                         Days = allocation.Days
@@ -206,7 +207,7 @@ public class LeaveApplicationService(AppDbContext context, IWorkingDayCalculator
             application.IsHalfDay = dto.IsHalfDay;
             application.HalfDayPeriod = dto.IsHalfDay ? dto.HalfDayPeriod : null;
             application.Reason = dto.Reason.Trim();
-            application.UpdatedAt = DateTime.UtcNow;
+            application.UpdatedAt = businessTime.UtcNow;
             application.UpdatedBy = userId.Value;
 
             await context.SaveChangesAsync();

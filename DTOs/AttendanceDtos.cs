@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using EmployeeManagement.Api.Models;
+using EmployeeManagement.Api.Services.Interfaces;
 
 namespace EmployeeManagement.Api.DTOs.Attendance;
 
@@ -81,7 +82,14 @@ public class AttendanceManualMarkDto : IValidatableObject
             yield return new ValidationResult("Invalid attendance status.", [nameof(Status)]);
         }
 
-        var sessionErrors = AttendanceDtoValidation.ValidateSessions(Sessions, AttendanceDate);
+        var businessTime = validationContext.GetService(
+            typeof(IBusinessTimeService)) as IBusinessTimeService
+            ?? throw new InvalidOperationException("IBusinessTimeService is not available.");
+
+        var sessionErrors = AttendanceDtoValidation.ValidateSessions(
+            Sessions,
+            AttendanceDate,
+            businessTime);
 
         foreach (var error in sessionErrors)
             yield return error;
@@ -118,7 +126,7 @@ public class AttendanceResponseDto
     public DateTime? UpdatedAt { get; set; }
 }
 
-public class AttendanceSearchDto: SearchRequestDto
+public class AttendanceSearchDto : SearchRequestDto
 {
     public int? EmployeeId { get; set; }
     public DateOnly? AttendanceDate { get; set; }
@@ -129,7 +137,10 @@ public class AttendanceSearchDto: SearchRequestDto
 
 internal static class AttendanceDtoValidation
 {
-    public static IEnumerable<ValidationResult> ValidateSessions(IReadOnlyList<AttendanceManualSessionDto> sessions, DateOnly attendanceDate)
+    public static IEnumerable<ValidationResult> ValidateSessions(
+        IReadOnlyList<AttendanceManualSessionDto> sessions,
+        DateOnly attendanceDate,
+        IBusinessTimeService businessTime)
     {
         if (sessions.Count == 0)
             yield break;
@@ -139,6 +150,7 @@ internal static class AttendanceDtoValidation
         for (var i = 0; i < sessions.Count; i++)
         {
             var session = sessions[i];
+
             if (session.CheckInAt == default ||
                 session.CheckOutAt == default ||
                 session.CheckOutAt <= session.CheckInAt)
@@ -146,7 +158,10 @@ internal static class AttendanceDtoValidation
                 continue;
             }
 
-            if (DateOnly.FromDateTime(session.CheckInAt.Date) != attendanceDate || DateOnly.FromDateTime(session.CheckOutAt.Date) != attendanceDate)
+            var checkInDate = DateOnly.FromDateTime(businessTime.ToIst(session.CheckInAt));
+            var checkOutDate = DateOnly.FromDateTime(businessTime.ToIst(session.CheckOutAt));
+
+            if (checkInDate != attendanceDate || checkOutDate != attendanceDate)
             {
                 yield return new ValidationResult($"Session {i + 1} must fall within the attendance date.", [nameof(sessions)]);
             }

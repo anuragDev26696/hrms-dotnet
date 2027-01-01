@@ -11,10 +11,12 @@ namespace EmployeeManagement.Api.Services;
 public class DepartmentService : IDepartmentService
 {
     private readonly AppDbContext _context;
+    private readonly IBusinessTimeService _businessTime;
 
-    public DepartmentService(AppDbContext context)
+    public DepartmentService(AppDbContext context, IBusinessTimeService businessTime)
     {
         _context = context;
+        _businessTime = businessTime;
     }
 
     public async Task<ApiResponse<PagedResponseDto<DepartmentResponseDto>>> GetAllAsync(DepartmentSearchDTO dto)
@@ -211,7 +213,7 @@ public class DepartmentService : IDepartmentService
         }
 
         department.IsDeleted = true;
-        department.DeletedAt = DateTime.UtcNow;
+        department.DeletedAt = _businessTime.UtcNow;
         await _context.SaveChangesAsync();
         return ApiResponse<int?>.Success(id, "Department deleted successfully.");
     }

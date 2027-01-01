@@ -11,9 +11,11 @@ namespace EmployeeManagement.Api.Services;
 public class AttendanceService : IAttendanceService
 {
     private readonly AppDbContext _context;
-    public AttendanceService(AppDbContext context)
+    private readonly IBusinessTimeService _businessTime;
+    public AttendanceService(AppDbContext context, IBusinessTimeService businessTime)
     {
         _context = context;
+        _businessTime = businessTime;
     }
 
     public async Task<ApiResponse<AttendanceResponseDto>> CheckInAsync(int userId, AttendanceCheckInDto dto)
@@ -23,8 +25,8 @@ public class AttendanceService : IAttendanceService
         if (employee == null)
             return ApiResponse<AttendanceResponseDto>.Error("Employee account not found.", statusCode: 404);
 
-        var now = DateTime.UtcNow;
-        var date = DateOnly.FromDateTime(now);
+        var now = _businessTime.UtcNow;
+        var date = _businessTime.Today;
 
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
@@ -100,8 +102,8 @@ public class AttendanceService : IAttendanceService
         if (employee == null)
             return ApiResponse<AttendanceResponseDto>.Error("Employee account not found.", statusCode: 404);
 
-        var date = DateOnly.FromDateTime(DateTime.UtcNow);
-        var now = DateTime.UtcNow;
+        var date = _businessTime.Today;
+        var now = _businessTime.UtcNow;
 
         var attendance = await _context.Attendances
             .Include(x => x.Sessions)
@@ -142,7 +144,7 @@ public class AttendanceService : IAttendanceService
         if (employee == null)
             return ApiResponse<AttendanceResponseDto>.Error("Employee account not found.", statusCode: 404);
 
-        var date = DateOnly.FromDateTime(DateTime.UtcNow);
+        var date = _businessTime.Today;
 
         var attendanceId = await _context.Attendances
             .Where(x =>
@@ -236,7 +238,7 @@ public class AttendanceService : IAttendanceService
         if (employee == null)
             return ApiResponse<AttendanceResponseDto>.Error("Employee not found.", statusCode: 404);
 
-        var now = DateTime.UtcNow;
+        var now = _businessTime.UtcNow;
         var sessions = dto.Sessions.OrderBy(x => x.CheckInAt).ToList();
 
         if (!AreSessionsValid(sessions, dto.AttendanceDate))
@@ -324,14 +326,14 @@ public class AttendanceService : IAttendanceService
         return MapResponse(attendance);
     }
 
-    private static AttendanceResponseDto MapResponse(Attendance attendance)
+    private AttendanceResponseDto MapResponse(Attendance attendance)
     {
         var sessions = attendance.Sessions
             .Where(x => !x.IsSuperseded)
             .OrderBy(x => x.SessionNumber)
             .ToList();
 
-        var now = DateTime.UtcNow;
+        var now = _businessTime.UtcNow;
 
         var workedMinutes = sessions.Sum(x =>
         {
@@ -380,7 +382,7 @@ public class AttendanceService : IAttendanceService
         };
     }
 
-    private static bool AreSessionsValid(
+    private bool AreSessionsValid(
         IReadOnlyList<AttendanceManualSessionDto> sessions,
         DateOnly date)
     {
@@ -393,8 +395,10 @@ public class AttendanceService : IAttendanceService
                 session.CheckOutAt <= session.CheckInAt)
                 return false;
 
-            if (DateOnly.FromDateTime(session.CheckInAt.Date) != date ||
-                DateOnly.FromDateTime(session.CheckOutAt.Date) != date)
+            var checkInDate = DateOnly.FromDateTime(_businessTime.ToIst(session.CheckInAt.UtcDateTime));
+            var checkOutDate = DateOnly.FromDateTime(_businessTime.ToIst(session.CheckOutAt.UtcDateTime));
+
+            if (checkInDate != date || checkOutDate != date)
                 return false;
 
             if (previousCheckOut.HasValue &&

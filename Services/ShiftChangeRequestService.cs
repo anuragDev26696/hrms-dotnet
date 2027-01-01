@@ -1,4 +1,3 @@
-using System.Data;
 using System.Security.Claims;
 using EmployeeManagement.Api.Data;
 using EmployeeManagement.Api.DTOs.ShiftChangeRequest;
@@ -14,12 +13,18 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
     private readonly AppDbContext _context;
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly IShiftAssignmentService _shiftAssignmentService;
+    private readonly IBusinessTimeService _businessTime;
 
-    public ShiftChangeRequestService(AppDbContext context, IHttpContextAccessor httpContextAccessor, IShiftAssignmentService shiftAssignmentService)
+    public ShiftChangeRequestService(
+        AppDbContext context,
+        IHttpContextAccessor httpContextAccessor,
+        IShiftAssignmentService shiftAssignmentService,
+        IBusinessTimeService businessTime)
     {
         _context = context;
         _httpContextAccessor = httpContextAccessor;
         _shiftAssignmentService = shiftAssignmentService;
+        _businessTime = businessTime;
     }
 
     public async Task<ApiResponse<ShiftChangeRequestResponseDto>> CreateAsync(ShiftChangeRequestCreateDto dto)
@@ -35,7 +40,7 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
         if (dto.EffectiveFrom == default)
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Effective from date is required.");
 
-        if (dto.EffectiveFrom < DateOnly.FromDateTime(DateTime.UtcNow))
+        if (dto.EffectiveFrom < _businessTime.Today)
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Effective from date cannot be in the past.");
 
         var reason = dto.Reason?.Trim();
@@ -51,12 +56,19 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
         if (employee == null)
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Active employee profile not found.", statusCode: 404);
 
-        var shift = await _context.Shifts.FirstOrDefaultAsync(x => x.Id == dto.RequestedShiftId && x.IsActive && !x.IsDeleted);
+        var shift = await _context.Shifts
+            .FirstOrDefaultAsync(x =>
+                x.Id == dto.RequestedShiftId &&
+                x.IsActive &&
+                !x.IsDeleted);
 
         if (shift == null)
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Active shift not found.", statusCode: 404);
 
-        var hasPendingRequest = await _context.ShiftChangeRequests.AnyAsync(x => x.EmployeeId == employee.Id && x.Status == ShiftChangeRequestStatus.Pending);
+        var hasPendingRequest = await _context.ShiftChangeRequests
+            .AnyAsync(x =>
+                x.EmployeeId == employee.Id &&
+                x.Status == ShiftChangeRequestStatus.Pending);
 
         if (hasPendingRequest)
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("You already have a pending shift change request.");
@@ -77,7 +89,7 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
             EffectiveFrom = dto.EffectiveFrom,
             Reason = reason,
             Status = ShiftChangeRequestStatus.Pending,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _businessTime.UtcNow
         };
 
         _context.ShiftChangeRequests.Add(request);
@@ -85,7 +97,9 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
 
         var response = await GetResponseAsync(request.Id);
 
-        return ApiResponse<ShiftChangeRequestResponseDto>.Success(response!, "Shift change request submitted successfully.");
+        return ApiResponse<ShiftChangeRequestResponseDto>.Success(
+            response!,
+            "Shift change request submitted successfully.");
     }
 
     public async Task<ApiResponse<List<ShiftChangeRequestResponseDto>>> GetMyRequestsAsync()
@@ -111,7 +125,9 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
             .OrderByDescending(x => x.CreatedAt)
             .ToListAsync();
 
-        return ApiResponse<List<ShiftChangeRequestResponseDto>>.Success(requests.Select(MapToResponse).ToList(), "Your shift change requests retrieved successfully.");
+        return ApiResponse<List<ShiftChangeRequestResponseDto>>.Success(
+            requests.Select(MapToResponse).ToList(),
+            "Your shift change requests retrieved successfully.");
     }
 
     public async Task<ApiResponse<List<ShiftChangeRequestResponseDto>>> SearchAsync(ShiftChangeRequestSearchDto dto)
@@ -125,9 +141,9 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
             return ApiResponse<List<ShiftChangeRequestResponseDto>>.Error("Invalid employee or shift filter.");
 
         IQueryable<ShiftChangeRequest> query = _context.ShiftChangeRequests
-                .AsNoTracking()
-                .Include(x => x.Employee)
-                .Include(x => x.RequestedShift);
+            .AsNoTracking()
+            .Include(x => x.Employee)
+            .Include(x => x.RequestedShift);
 
         if (dto.EmployeeId.HasValue)
             query = query.Where(x => x.EmployeeId == dto.EmployeeId.Value);
@@ -156,35 +172,33 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
 
         var requests = await query.OrderByDescending(x => x.CreatedAt).ToListAsync();
 
-        return ApiResponse<List<ShiftChangeRequestResponseDto>>.Success(requests.Select(MapToResponse).ToList(), "Shift change requests retrieved successfully.");
+        return ApiResponse<List<ShiftChangeRequestResponseDto>>.Success(
+            requests.Select(MapToResponse).ToList(),
+            "Shift change requests retrieved successfully.");
     }
 
     public async Task<ApiResponse<ShiftChangeRequestResponseDto>> ApproveAsync(int id, ShiftChangeRequestReviewDto dto)
     {
         var reviewerId = GetCurrentUserId();
         if (reviewerId is null)
-        {
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Authenticated user not found.", statusCode: 401);
-        }
 
         var remarks = dto.ReviewRemarks?.Trim();
         if (remarks?.Length > 500)
-        {
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Review remarks cannot exceed 500 characters.");
-        }
 
-        var result = await _shiftAssignmentService.ApplyApprovedRequestAsync(id, reviewerId.Value, remarks);
+        var result = await _shiftAssignmentService.ApplyApprovedRequestAsync(
+            id,
+            reviewerId.Value,
+            remarks);
 
         if (result.Data is null)
-        {
             return ApiResponse<ShiftChangeRequestResponseDto>.Error(result.Message, statusCode: result.StatusCode);
-        }
 
         var response = await GetResponseAsync(id);
         if (response is null)
-        {
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Approved request could not be retrieved.", statusCode: 500);
-        }
+
         return ApiResponse<ShiftChangeRequestResponseDto>.Success(response, "Shift change request approved and assignment updated successfully.");
     }
 
@@ -208,10 +222,8 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
         if (request.Status != ShiftChangeRequestStatus.Pending)
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Only pending requests can be rejected.");
 
-        var now = DateTime.UtcNow;
-
         request.Status = ShiftChangeRequestStatus.Rejected;
-        request.ReviewedAt = now;
+        request.ReviewedAt = _businessTime.UtcNow;
         request.ReviewedBy = reviewerId;
         request.ReviewRemarks = remarks;
 
@@ -235,7 +247,8 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
         if (employeeId == null)
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Employee profile not found.", statusCode: 404);
 
-        var request = await _context.ShiftChangeRequests.FirstOrDefaultAsync(x => x.Id == id && x.EmployeeId == employeeId);
+        var request = await _context.ShiftChangeRequests.FirstOrDefaultAsync(x =>x.Id == id && x.EmployeeId == employeeId);
+
         if (request == null)
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Shift change request not found.", statusCode: 404);
 
@@ -243,7 +256,7 @@ public class ShiftChangeRequestService : IShiftChangeRequestService
             return ApiResponse<ShiftChangeRequestResponseDto>.Error("Only pending requests can be cancelled.");
 
         request.Status = ShiftChangeRequestStatus.Cancelled;
-        request.CancelledAt = DateTime.UtcNow;
+        request.CancelledAt = _businessTime.UtcNow;
 
         await _context.SaveChangesAsync();
         var response = await GetResponseAsync(request.Id);

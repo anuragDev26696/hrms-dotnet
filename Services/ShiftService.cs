@@ -11,7 +11,8 @@ namespace EmployeeManagement.Api.Services;
 
 public class ShiftService(
     AppDbContext context,
-    IHttpContextAccessor httpContextAccessor
+    IHttpContextAccessor httpContextAccessor,
+    IBusinessTimeService businessTime
 ) : IShiftService
 {
     private const int MaximumPageSize = 100;
@@ -25,9 +26,7 @@ public class ShiftService(
         int pageSize = dto.PageSize ?? 10;
 
         if (pageNumber < 1 || pageSize < 1 || pageSize > MaximumPageSize)
-        {
             return ApiResponse<PagedResponseDto<ShiftResponseDto>>.Error("Invalid pagination parameters.");
-        }
 
         var query = context.Shifts.AsNoTracking().Where(x => !x.IsDeleted);
 
@@ -38,18 +37,19 @@ public class ShiftService(
         }
 
         if (dto.IsActive.HasValue)
-        {
             query = query.Where(x => x.IsActive == dto.IsActive.Value);
-        }
 
         query = ApplySorting(query, dto.OrderBy, dto.OrderDirection);
         var totalRecords = await query.CountAsync();
-        var shifts = await query.Skip((pageNumber - 1) * pageSize).Take(pageSize).ToListAsync();
-        var items = shifts.Select(MapToResponse).ToList();
+
+        var shifts = await query
+            .Skip((pageNumber - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync();
 
         var response = new PagedResponseDto<ShiftResponseDto>
         {
-            Items = items,
+            Items = shifts.Select(MapToResponse).ToList(),
             PageNumber = pageNumber,
             PageSize = pageSize,
             TotalRecords = totalRecords,
@@ -63,34 +63,32 @@ public class ShiftService(
     {
         var shift = await context.Shifts.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted);
         if (shift is null)
-        {
             return ApiResponse<ShiftResponseDto>.Error("Shift not found.");
-        }
-        return ApiResponse<ShiftResponseDto>.Success(MapToResponse(shift), "Shift retrieved successfully.");
+
+        return ApiResponse<ShiftResponseDto>.Success(
+            MapToResponse(shift),
+            "Shift retrieved successfully.");
     }
 
     public async Task<ApiResponse<ShiftResponseDto>> CreateAsync(ShiftCreateDto dto)
     {
         var validation = Validate(dto);
+
         if (validation is not null)
-        {
             return ApiResponse<ShiftResponseDto>.Error(validation);
-        }
 
         var name = dto.Name.Trim();
         var code = dto.Code.Trim().ToUpperInvariant();
 
         var duplicate = await context.Shifts.AnyAsync(x =>
             !x.IsDeleted &&
-            (x.Name.ToLower() == name.ToLower() || x.Code == code)
-            );
+            (x.Name.ToLower() == name.ToLower() || x.Code == code));
 
         if (duplicate)
-        {
             return ApiResponse<ShiftResponseDto>.Error("A shift with the same name or code already exists.", statusCode: 409);
-        }
 
-        var now = DateTime.UtcNow;
+        var now = businessTime.UtcNow;
+
         var shift = new Shift
         {
             Name = name,
@@ -110,22 +108,21 @@ public class ShiftService(
         context.Shifts.Add(shift);
         await context.SaveChangesAsync();
 
-        return ApiResponse<ShiftResponseDto>.Success(MapToResponse(shift), "Shift created successfully.", 201);
+        return ApiResponse<ShiftResponseDto>.Success(
+            MapToResponse(shift),
+            "Shift created successfully.",
+            201);
     }
 
     public async Task<ApiResponse<ShiftResponseDto>> UpdateAsync(int id, ShiftUpdateDto dto)
     {
         var validation = Validate(dto);
         if (validation is not null)
-        {
             return ApiResponse<ShiftResponseDto>.Error(validation);
-        }
 
         var shift = await context.Shifts.FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted);
         if (shift is null)
-        {
             return ApiResponse<ShiftResponseDto>.Error("Shift not found.", statusCode: 404);
-        }
 
         var name = dto.Name.Trim();
         var code = dto.Code.Trim().ToUpperInvariant();
@@ -133,13 +130,10 @@ public class ShiftService(
         var duplicate = await context.Shifts.AnyAsync(x =>
             x.Id != id &&
             !x.IsDeleted &&
-            (x.Name.ToLower() == name.ToLower() || x.Code == code)
-            );
+            (x.Name.ToLower() == name.ToLower() || x.Code == code));
 
         if (duplicate)
-        {
             return ApiResponse<ShiftResponseDto>.Error("A shift with the same name or code already exists.", statusCode: 409);
-        }
 
         shift.Name = name;
         shift.Code = code;
@@ -150,12 +144,14 @@ public class ShiftService(
         shift.BreakDurationMinutes = dto.BreakDurationMinutes;
         shift.GracePeriodMinutes = dto.GracePeriodMinutes;
         shift.WorkingDays = dto.WorkingDays;
-        shift.UpdatedAt = DateTime.UtcNow;
+        shift.UpdatedAt = businessTime.UtcNow;
         shift.UpdatedBy = CurrentUserId;
 
         await context.SaveChangesAsync();
 
-        return ApiResponse<ShiftResponseDto>.Success(MapToResponse(shift), "Shift updated successfully.");
+        return ApiResponse<ShiftResponseDto>.Success(
+            MapToResponse(shift),
+            "Shift updated successfully.");
     }
 
     public async Task<ApiResponse<ShiftResponseDto>> UpdateStatusAsync(int id, ShiftStatusUpdateDto dto)
@@ -163,77 +159,57 @@ public class ShiftService(
         var shift = await context.Shifts.FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted);
 
         if (shift is null)
-        {
             return ApiResponse<ShiftResponseDto>.Error("Shift not found.", statusCode: 404);
-        }
 
         if (shift.IsActive == dto.IsActive)
-        {
-            return ApiResponse<ShiftResponseDto>.Warning("Shift already has the requested status.", MapToResponse(shift));
-        }
+            return ApiResponse<ShiftResponseDto>.Warning(
+                "Shift already has the requested status.",
+                MapToResponse(shift));
 
         shift.IsActive = dto.IsActive;
-        shift.UpdatedAt = DateTime.UtcNow;
+        shift.UpdatedAt = businessTime.UtcNow;
         shift.UpdatedBy = CurrentUserId;
 
         await context.SaveChangesAsync();
 
         var message = dto.IsActive ? "Shift activated successfully." : "Shift deactivated successfully.";
 
-        return ApiResponse<ShiftResponseDto>.Success(MapToResponse(shift), message);
+        return ApiResponse<ShiftResponseDto>.Success(
+            MapToResponse(shift),
+            message);
     }
 
     private static string? Validate(ShiftCreateDto dto)
     {
         if (string.IsNullOrWhiteSpace(dto.Name))
-        {
             return "Shift name is required.";
-        }
 
         if (dto.Name.Trim().Length > 100)
-        {
             return "Shift name cannot exceed 100 characters.";
-        }
 
         if (string.IsNullOrWhiteSpace(dto.Code))
-        {
             return "Shift code is required.";
-        }
 
         if (dto.Code.Trim().Length > 30)
-        {
             return "Shift code cannot exceed 30 characters.";
-        }
 
         if (dto.Description?.Length > 500)
-        {
             return "Description cannot exceed 500 characters.";
-        }
 
         if (dto.StartTime == dto.EndTime)
-        {
             return "Shift start time and end time cannot be the same.";
-        }
 
         if (!dto.IsOvernight && dto.EndTime < dto.StartTime)
-        {
             return "End time must be later than start time for a non-overnight shift.";
-        }
 
         if (dto.IsOvernight && dto.EndTime > dto.StartTime)
-        {
             return "End time must be earlier than start time for an overnight shift.";
-        }
 
         if (dto.BreakDurationMinutes < 0)
-        {
             return "Break duration cannot be negative.";
-        }
 
         if (dto.GracePeriodMinutes < 0)
-        {
             return "Grace period cannot be negative.";
-        }
 
         var duration = GetDurationMinutes(
             dto.StartTime,
@@ -241,15 +217,11 @@ public class ShiftService(
             dto.IsOvernight);
 
         if (dto.BreakDurationMinutes >= duration)
-        {
             return "Break duration must be less than the shift duration.";
-        }
 
         if (dto.WorkingDays == ShiftWorkingDay.None ||
             (dto.WorkingDays & ~ValidWorkingDays) != 0)
-        {
             return "Select at least one valid working day.";
-        }
 
         return null;
     }
@@ -283,9 +255,15 @@ public class ShiftService(
         };
     }
 
-    private static IQueryable<Shift> ApplySorting(IQueryable<Shift> query, string? orderBy, string? orderDirection)
+    private static IQueryable<Shift> ApplySorting(
+        IQueryable<Shift> query,
+        string? orderBy,
+        string? orderDirection)
     {
-        var descending = string.Equals(orderDirection, "desc", StringComparison.OrdinalIgnoreCase);
+        var descending = string.Equals(
+            orderDirection,
+            "desc",
+            StringComparison.OrdinalIgnoreCase);
 
         return (orderBy?.ToLowerInvariant(), descending) switch
         {

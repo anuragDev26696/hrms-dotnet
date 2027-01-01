@@ -31,7 +31,7 @@ builder.Services.AddRouting(options => {
 builder.Services.AddControllers().AddJsonOptions(options =>
 {
     // options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
-    options.JsonSerializerOptions.Converters.Add(new DateConverter());
+    // options.JsonSerializerOptions.Converters.Add(new DateConverter());
 });
 builder.Services.AddSwaggerGen(options => {
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
@@ -60,6 +60,10 @@ builder.Services.AddCors(options => {
 });
 builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<IBusinessTimeService, BusinessTimeService>();
+builder.Services.AddOptions<Microsoft.AspNetCore.Mvc.JsonOptions>().Configure<IBusinessTimeService>((options, businessTime) => {
+    options.JsonSerializerOptions.Converters.Add(new DateConverter(businessTime));
+});
 builder.Services.AddScoped<IEmployeeService, EmployeeService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IDepartmentService, DepartmentService>();

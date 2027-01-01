@@ -5,9 +5,10 @@ using EmployeeManagement.Api.DTOs.Leave.LeaveBalance;
 using EmployeeManagement.Api.Interfaces.Leave;
 using EmployeeManagement.Api.Models;
 using EmployeeManagement.Api.Models.Responses;
+using EmployeeManagement.Api.Services.Interfaces;
 using Microsoft.EntityFrameworkCore;
 
-public class LeaveBalanceService(AppDbContext context, IHttpContextAccessor httpContextAccessor) : ILeaveBalanceService
+public class LeaveBalanceService(AppDbContext context, IHttpContextAccessor httpContextAccessor, IBusinessTimeService businessTime) : ILeaveBalanceService
 {
     public async Task<ApiResponse<PagedResponseDto<LeaveBalanceResponseDto>>> SearchAsync(LeaveBalanceSearchDto dto)
     {
@@ -161,7 +162,7 @@ public class LeaveBalanceService(AppDbContext context, IHttpContextAccessor http
 
         var previousBalanceLookup = previousBalances.ToDictionary(x => (x.EmployeeId, x.LeaveTypeId));
 
-        var now = DateTime.UtcNow;
+        var now = businessTime.UtcNow;
         var newBalances = new List<LeaveBalance>();
 
         foreach (var employee in employees)

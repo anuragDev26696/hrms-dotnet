@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using EmployeeManagement.Api.Models;
+using EmployeeManagement.Api.Services.Interfaces;
 
 namespace EmployeeManagement.Api.DTOs.Attendance;
 
@@ -21,7 +22,7 @@ public class AttendanceRequestSessionDto : IValidatableObject
             yield return new ValidationResult("Check-out time is required.", [nameof(CheckOutAt)]);
         }
 
-        if (CheckOutAt <= CheckInAt)
+        if (CheckInAt != default && CheckOutAt != default && CheckOutAt <= CheckInAt)
         {
             yield return new ValidationResult("Check-out time must be later than check-in time.", [nameof(CheckOutAt)]);
         }
@@ -50,34 +51,40 @@ public class AttendanceRequestCreateDto : IValidatableObject
             yield return new ValidationResult("Attendance date is required.", [nameof(AttendanceDate)]);
         }
 
-        if (Sessions.Count == 0)
+        if (Sessions is null || Sessions.Count == 0)
             yield break;
 
-        DateTimeOffset? previousCheckOut = null;
+        var businessTime = validationContext.GetService(typeof(IBusinessTimeService)) as IBusinessTimeService ?? throw new InvalidOperationException("IBusinessTimeService is not available.");
 
-        for (var i = 0; i < Sessions.Count; i++)
+        var validSessions = Sessions
+            .Where(x =>
+                x.CheckInAt != default &&
+                x.CheckOutAt != default &&
+                x.CheckOutAt > x.CheckInAt)
+            .OrderBy(x => x.CheckInAt)
+            .ToList();
+
+        foreach (var session in validSessions)
         {
-            var session = Sessions[i];
+            var checkInDate = DateOnly.FromDateTime(businessTime.ToIst(session.CheckInAt));
+            var checkOutDate = DateOnly.FromDateTime(businessTime.ToIst(session.CheckOutAt));
 
-            if (session.CheckInAt == default ||
-                session.CheckOutAt == default ||
-                session.CheckOutAt <= session.CheckInAt)
+            if (checkInDate != AttendanceDate || checkOutDate != AttendanceDate)
             {
-                continue;
+                yield return new ValidationResult(
+                    "Session check-in and check-out must fall on the attendance date (IST).",
+                    [nameof(Sessions)]);
             }
+        }
 
-            if (DateOnly.FromDateTime(session.CheckInAt.Date) != AttendanceDate ||
-                DateOnly.FromDateTime(session.CheckOutAt.Date) != AttendanceDate)
+        for (var i = 1; i < validSessions.Count; i++)
+        {
+            if (validSessions[i].CheckInAt < validSessions[i - 1].CheckOutAt)
             {
-                yield return new ValidationResult($"Session {i + 1} must fall within the attendance date.", [nameof(Sessions)]);
-            }
+                yield return new ValidationResult("Attendance sessions cannot overlap.", [nameof(Sessions)]);
 
-            if (previousCheckOut.HasValue && session.CheckInAt < previousCheckOut.Value)
-            {
-                yield return new ValidationResult($"Session {i + 1} overlaps the previous session or is not in chronological order.", [nameof(Sessions)]);
+                break;
             }
-
-            previousCheckOut = session.CheckOutAt;
         }
     }
 }
@@ -119,7 +126,6 @@ public class AttendanceRequestResponseDto
     public string? ReviewRemarks { get; set; }
     public List<AttendanceRequestSessionResponseDto> Sessions { get; set; } = [];
 }
-
 
 public class AttendanceRequestSearchDto : SearchRequestDto
 {

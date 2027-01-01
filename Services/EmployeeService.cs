@@ -7,6 +7,7 @@ using EmployeeManagement.Api.DTOs;
 using EmployeeManagement.Api.DTOs.Employee;
 using EmployeeManagement.Api.Models;
 using EmployeeManagement.Api.Models.Responses;
+using EmployeeManagement.Api.Services.Interfaces;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -18,17 +19,20 @@ public class EmployeeService : IEmployeeService
     private readonly IPasswordHasher<User> _passwordHasher;
     private readonly IAuditLogService _auditLogService;
     private readonly IHttpContextAccessor _httpContextAccessor;
+    private readonly IBusinessTimeService _businessTime;
     public EmployeeService(
         AppDbContext context,
         IPasswordHasher<User> passwordHasher,
         IAuditLogService auditLogService,
-        IHttpContextAccessor httpContextAccessor
+        IHttpContextAccessor httpContextAccessor,
+        IBusinessTimeService businessTime
     )
     {
         _context = context;
         _passwordHasher = passwordHasher;
         _auditLogService = auditLogService;
         _httpContextAccessor = httpContextAccessor;
+        _businessTime = businessTime;
     }
 
     private int CurrentUserId {
@@ -239,8 +243,8 @@ public class EmployeeService : IEmployeeService
                 Email = email,
                 PrimaryRoleId = dto.PrimaryRoleId,
                 IsActive = true,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow
+                CreatedAt = _businessTime.UtcNow,
+                UpdatedAt = _businessTime.UtcNow
             };
 
             var defaultPassword = "Welcome@1234";
@@ -263,8 +267,8 @@ public class EmployeeService : IEmployeeService
                 EmployeeId = dto?.EmployeeId ?? null,
                 ResignationDate = dto?.ResignationDate ?? null,
                 Designation = dto?.Designation ?? null,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow
+                CreatedAt = _businessTime.UtcNow,
+                UpdatedAt = _businessTime.UtcNow
             };
             _context.Employees.Add(employee);
             await _context.SaveChangesAsync();
@@ -308,7 +312,7 @@ public class EmployeeService : IEmployeeService
                         DepartmentId = departmentDto.DepartmentId,
                         SubDepartmentId = departmentDto.SubDepartmentId,
                         IsPrimary = departmentDto.IsPrimary,
-                        CreatedAt = DateTime.UtcNow
+                        CreatedAt = _businessTime.UtcNow
                     });
             }
 
@@ -419,7 +423,7 @@ public class EmployeeService : IEmployeeService
             employee.EmployeeId = dto.EmployeeId ?? null;
             employee.ResignationDate = dto.ResignationDate ?? null;
             employee.IsActive = dto.IsActive;
-            employee.UpdatedAt = DateTime.UtcNow;
+            employee.UpdatedAt = _businessTime.UtcNow;
             employee.Designation = dto.Designation;
 
             var user = await _context.Users.FirstOrDefaultAsync(u => u.Id == employee.UserId);
@@ -430,7 +434,7 @@ public class EmployeeService : IEmployeeService
 
             user.Name = dto.Name.Trim();
             user.Email = email;
-            user.UpdatedAt = DateTime.UtcNow;
+            user.UpdatedAt = _businessTime.UtcNow;
             user.IsActive = dto.IsActive;
 
             if (user.IsActive == false)
@@ -441,7 +445,7 @@ public class EmployeeService : IEmployeeService
 
                 foreach (var token in activeRefreshTokens)
                 {
-                    token.RevokedAt = DateTime.UtcNow;
+                    token.RevokedAt = _businessTime.UtcNow;
                 }
             }
 
@@ -455,7 +459,7 @@ public class EmployeeService : IEmployeeService
                     DepartmentId = departmentDto.DepartmentId,
                     SubDepartmentId = departmentDto.SubDepartmentId,
                     IsPrimary = departmentDto.IsPrimary,
-                    CreatedAt = DateTime.UtcNow
+                    CreatedAt = _businessTime.UtcNow
                 });
             }
             var newValues = new
@@ -523,17 +527,17 @@ public class EmployeeService : IEmployeeService
                 employee.UpdatedBy
             };
             employee.IsDeleted = true;
-            employee.DeletedAt = DateTime.UtcNow;
-            employee.UpdatedAt = DateTime.UtcNow;
+            employee.DeletedAt = _businessTime.UtcNow;
+            employee.UpdatedAt = _businessTime.UtcNow;
             employee.UpdatedBy = currentUserId;
 
             if (user is not null)
             {
-                var activeTokens = await _context.RefreshTokens.Where(t => t.UserId == user.Id && t.RevokedAt == null && t.ExpiresAt > DateTime.UtcNow).ToListAsync();
+                var activeTokens = await _context.RefreshTokens.Where(t => t.UserId == user.Id && t.RevokedAt == null && t.ExpiresAt > _businessTime.UtcNow).ToListAsync();
 
                 foreach (var token in activeTokens)
                 {
-                    token.RevokedAt = DateTime.UtcNow;
+                    token.RevokedAt = _businessTime.UtcNow;
                 }
             }
             var newvalues = new
@@ -766,9 +770,9 @@ public class EmployeeService : IEmployeeService
             };
 
             employee.IsActive = isActive;
-            employee.UpdatedAt = DateTime.UtcNow;
+            employee.UpdatedAt = _businessTime.UtcNow;
             user.IsActive = isActive;
-            user.UpdatedAt = DateTime.UtcNow;
+            user.UpdatedAt = _businessTime.UtcNow;
             var newValues = new
             {
                 user.Id,
@@ -782,7 +786,7 @@ public class EmployeeService : IEmployeeService
 
                 foreach (var token in activeRefreshTokens)
                 {
-                    token.RevokedAt = DateTime.UtcNow;
+                    token.RevokedAt = _businessTime.UtcNow;
                 }
             }
 
@@ -837,7 +841,7 @@ public class EmployeeService : IEmployeeService
             return ApiResponse<EmployeeResponseDto>.Error("Resignation date cannot be before the joining date.", statusCode: 409);
         }
 
-        if (dto.ResignationDate > DateOnly.FromDateTime(DateTime.UtcNow))
+        if (dto.ResignationDate > _businessTime.Today)
         {
             return ApiResponse<EmployeeResponseDto>.Error("Resignation date cannot be in the future.", statusCode: 409);
         }
@@ -866,7 +870,7 @@ public class EmployeeService : IEmployeeService
 
         try
         {
-            var now = DateTime.UtcNow;
+            var now = _businessTime.UtcNow;
             employee.ResignationDate = dto.ResignationDate;
             employee.IsActive = false;
             employee.UpdatedAt = now;
@@ -971,9 +975,9 @@ public class EmployeeService : IEmployeeService
         try
         {
             employee.PrimaryRoleId = dto.PrimaryRoleId;
-            employee.UpdatedAt = DateTime.UtcNow;
+            employee.UpdatedAt = _businessTime.UtcNow;
             user.PrimaryRoleId = dto.PrimaryRoleId;
-            user.UpdatedAt = DateTime.UtcNow;
+            user.UpdatedAt = _businessTime.UtcNow;
 
             var existingUserRoles = await _context.UserRoles
                 .Where(x => x.UserId == user.Id)
@@ -1391,7 +1395,7 @@ public class EmployeeService : IEmployeeService
             foreach (var resolved in resolvedResult.ResolvedRows)
             {
                 var dto = resolved.Employee;
-                var now = DateTime.UtcNow;
+                var now = _businessTime.UtcNow;
                 var email = dto.Email.Trim().ToLowerInvariant();
                 var user = new User
                 {

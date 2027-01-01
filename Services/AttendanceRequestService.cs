@@ -11,9 +11,12 @@ namespace EmployeeManagement.Api.Services;
 public class AttendanceRequestService : IAttendanceRequestService
 {
     private readonly AppDbContext _context;
-    public AttendanceRequestService(AppDbContext context)
+    private readonly IBusinessTimeService _businessTime;
+
+    public AttendanceRequestService(AppDbContext context, IBusinessTimeService businessTime)
     {
         _context = context;
+        _businessTime = businessTime;
     }
 
     public async Task<ApiResponse<AttendanceRequestResponseDto>> CreateAsync(int userId, AttendanceRequestCreateDto dto)
@@ -23,25 +26,13 @@ public class AttendanceRequestService : IAttendanceRequestService
         if (employee == null)
             return ApiResponse<AttendanceRequestResponseDto>.Error("Employee account not found.", statusCode: 404);
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-
-        if (dto.AttendanceDate >= today)
+        if (dto.AttendanceDate >= _businessTime.Today)
             return ApiResponse<AttendanceRequestResponseDto>.Warning("Attendance correction requests can only be submitted for past dates.");
 
         var sessions = dto.Sessions.OrderBy(x => x.CheckInAt).ToList();
 
         if (!AreSessionsValid(sessions, dto.AttendanceDate))
             return ApiResponse<AttendanceRequestResponseDto>.Warning("Sessions contain invalid dates or overlapping times.");
-
-        var attendanceExists = await _context.Attendances.AnyAsync(x =>
-            x.EmployeeId == employee.Id &&
-            x.AttendanceDate == dto.AttendanceDate);
-
-        if (!attendanceExists)
-        {
-            // A correction can also be requested for a day
-            // when no attendance record was generated.
-        }
 
         var pendingExists = await _context.AttendanceRequests
             .AnyAsync(x =>
@@ -52,7 +43,7 @@ public class AttendanceRequestService : IAttendanceRequestService
         if (pendingExists)
             return ApiResponse<AttendanceRequestResponseDto>.Warning("A pending attendance request already exists for this date.");
 
-        var now = DateTime.UtcNow;
+        var now = _businessTime.UtcNow;
 
         var request = new AttendanceRequest
         {
@@ -131,7 +122,6 @@ public class AttendanceRequestService : IAttendanceRequestService
         if (!canViewAll)
         {
             var employee = await GetActiveEmployeeAsync(userId);
-
             if (employee == null)
                 return ApiResponse<PagedResponseDto<AttendanceRequestResponseDto>>.Error("Employee account not found.", statusCode: 404);
 
@@ -157,17 +147,14 @@ public class AttendanceRequestService : IAttendanceRequestService
         if (!string.IsNullOrWhiteSpace(dto.Keyword))
         {
             var keyword = dto.Keyword.Trim();
-
-            query = query.Where(x =>
-                x.Employee.Name.Contains(keyword) ||
-                x.Employee.Email.Contains(keyword));
+            query = query.Where(x => x.Employee.Name.Contains(keyword) || x.Employee.Email.Contains(keyword));
         }
 
         var totalRecords = await query.CountAsync();
         var pageNumber = Math.Max(dto.PageNumber ?? 1, 1);
         var pageSize = Math.Clamp(dto.PageSize ?? 10, 1, 100);
 
-        var descending = string.Equals(dto.OrderDirection, "asc", StringComparison.OrdinalIgnoreCase) ? false : true;
+        var descending = !string.Equals(dto.OrderDirection, "asc", StringComparison.OrdinalIgnoreCase);
 
         query = dto.OrderBy?.ToLowerInvariant() switch
         {
@@ -222,14 +209,14 @@ public class AttendanceRequestService : IAttendanceRequestService
             if (request.Status != AttendanceRequestStatus.Pending)
                 return ApiResponse<AttendanceRequestResponseDto>.Warning("Only pending requests can be approved.");
 
-            if (!AreStoredSessionsValid(
-                    request.Sessions.OrderBy(x => x.SessionNumber).ToList(),
-                    request.AttendanceDate))
+            var storedSessions = request.Sessions.OrderBy(x => x.SessionNumber).ToList();
+
+            if (!AreStoredSessionsValid(storedSessions, request.AttendanceDate))
             {
                 return ApiResponse<AttendanceRequestResponseDto>.Warning("The submitted sessions are invalid.");
             }
 
-            var now = DateTime.UtcNow;
+            var now = _businessTime.UtcNow;
 
             var attendance = await _context.Attendances
                 .Include(x => x.Sessions)
@@ -250,7 +237,7 @@ public class AttendanceRequestService : IAttendanceRequestService
                 _context.Attendances.Add(attendance);
             }
 
-            // Preserve old sessions for audit; never physically delete them.
+            // Preserve old sessions for audit.
             foreach (var oldSession in attendance.Sessions.Where(x => !x.IsSuperseded))
             {
                 oldSession.IsSuperseded = true;
@@ -259,7 +246,7 @@ public class AttendanceRequestService : IAttendanceRequestService
                 oldSession.UpdatedAt = now;
             }
 
-            foreach (var item in request.Sessions.OrderBy(x => x.SessionNumber))
+            foreach (var item in storedSessions)
             {
                 attendance.Sessions.Add(new AttendanceSession
                 {
@@ -318,7 +305,7 @@ public class AttendanceRequestService : IAttendanceRequestService
             return ApiResponse<AttendanceRequestResponseDto>.Warning("Only pending requests can be rejected.");
 
         request.Status = AttendanceRequestStatus.Rejected;
-        request.ReviewedAt = DateTime.UtcNow;
+        request.ReviewedAt = _businessTime.UtcNow;
         request.ReviewedBy = userId;
         request.ReviewRemarks = dto.ReviewRemarks.Trim();
 
@@ -337,7 +324,7 @@ public class AttendanceRequestService : IAttendanceRequestService
             !x.IsDeleted);
     }
 
-    private static bool AreSessionsValid(IReadOnlyList<AttendanceRequestSessionDto> sessions, DateOnly date)
+    private bool AreSessionsValid(IReadOnlyList<AttendanceRequestSessionDto> sessions, DateOnly attendanceDate)
     {
         if (sessions.Count == 0)
             return false;
@@ -349,14 +336,17 @@ public class AttendanceRequestService : IAttendanceRequestService
             if (session.CheckInAt == default ||
                 session.CheckOutAt == default ||
                 session.CheckOutAt <= session.CheckInAt)
+            {
+                return false;
+            }
+
+            var checkInDate = DateOnly.FromDateTime(_businessTime.ToIst(session.CheckInAt));
+            var checkOutDate = DateOnly.FromDateTime(_businessTime.ToIst(session.CheckOutAt));
+
+            if (checkInDate != attendanceDate || checkOutDate != attendanceDate)
                 return false;
 
-            if (DateOnly.FromDateTime(session.CheckInAt.Date) != date ||
-                DateOnly.FromDateTime(session.CheckOutAt.Date) != date)
-                return false;
-
-            if (previousCheckOut.HasValue &&
-                session.CheckInAt < previousCheckOut.Value)
+            if (previousCheckOut.HasValue && session.CheckInAt < previousCheckOut.Value)
                 return false;
 
             previousCheckOut = session.CheckOutAt;
@@ -365,7 +355,7 @@ public class AttendanceRequestService : IAttendanceRequestService
         return true;
     }
 
-    private static bool AreStoredSessionsValid(IReadOnlyList<AttendanceRequestSession> sessions, DateOnly date)
+    private bool AreStoredSessionsValid(IReadOnlyList<AttendanceRequestSession> sessions, DateOnly attendanceDate)
     {
         if (sessions.Count == 0)
             return false;
@@ -377,12 +367,13 @@ public class AttendanceRequestService : IAttendanceRequestService
             if (session.CheckOutAt <= session.CheckInAt)
                 return false;
 
-            if (DateOnly.FromDateTime(session.CheckInAt) != date ||
-                DateOnly.FromDateTime(session.CheckOutAt) != date)
+            var checkInDate = DateOnly.FromDateTime(_businessTime.ToIst(session.CheckInAt));
+            var checkOutDate = DateOnly.FromDateTime(_businessTime.ToIst(session.CheckOutAt));
+
+            if (checkInDate != attendanceDate || checkOutDate != attendanceDate)
                 return false;
 
-            if (previousCheckOut.HasValue &&
-                session.CheckInAt < previousCheckOut.Value)
+            if (previousCheckOut.HasValue && session.CheckInAt < previousCheckOut.Value)
                 return false;
 
             previousCheckOut = session.CheckOutAt;
@@ -391,7 +382,9 @@ public class AttendanceRequestService : IAttendanceRequestService
         return true;
     }
 
-    private static AttendanceRequestResponseDto MapResponse(AttendanceRequest request, string employeeName)
+    private static AttendanceRequestResponseDto MapResponse(
+        AttendanceRequest request,
+        string employeeName)
     {
         return new AttendanceRequestResponseDto
         {
@@ -414,7 +407,8 @@ public class AttendanceRequestService : IAttendanceRequestService
                     CheckInAt = x.CheckInAt,
                     CheckOutAt = x.CheckOutAt,
                     EndReason = x.EndReason
-                }).ToList()
+                })
+                .ToList()
         };
     }
 }

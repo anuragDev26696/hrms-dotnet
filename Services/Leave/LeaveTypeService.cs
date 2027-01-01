@@ -3,22 +3,32 @@ using EmployeeManagement.Api.DTOs.Leave.LeaveType;
 using EmployeeManagement.Api.Interfaces.Leave;
 using EmployeeManagement.Api.Models;
 using EmployeeManagement.Api.Models.Responses;
+using EmployeeManagement.Api.Services.Interfaces;
 using Microsoft.EntityFrameworkCore;
 
 namespace EmployeeManagement.Api.Services.Leave;
 
-public class LeaveTypeService(AppDbContext context) : ILeaveTypeService
+public class LeaveTypeService(AppDbContext context, IBusinessTimeService businessTime) : ILeaveTypeService
 {
     public async Task<ApiResponse<List<LeaveTypeResponseDto>>> GetAllAsync()
     {
-        var leaveTypes = await context.LeaveTypes.AsNoTracking().Where(x => !x.IsDeleted).OrderBy(x => x.Name).Select(x => MapToResponse(x)).ToListAsync();
+        var leaveTypes = await context.LeaveTypes
+            .AsNoTracking()
+            .Where(x => !x.IsDeleted)
+            .OrderBy(x => x.Name)
+            .Select(x => MapToResponse(x))
+            .ToListAsync();
 
         return ApiResponse<List<LeaveTypeResponseDto>>.Success(leaveTypes, "Leave types retrieved successfully.");
     }
 
     public async Task<ApiResponse<LeaveTypeResponseDto>> GetByIdAsync(int id)
     {
-        var leaveType = await context.LeaveTypes.AsNoTracking().Where(x => x.Id == id && !x.IsDeleted).Select(x => MapToResponse(x)).FirstOrDefaultAsync();
+        var leaveType = await context.LeaveTypes
+            .AsNoTracking()
+            .Where(x => x.Id == id && !x.IsDeleted)
+            .Select(x => MapToResponse(x))
+            .FirstOrDefaultAsync();
 
         if (leaveType is null)
         {
@@ -33,7 +43,8 @@ public class LeaveTypeService(AppDbContext context) : ILeaveTypeService
         var normalizedName = dto.Name.Trim();
         var normalizedCode = dto.Code.Trim();
 
-        var duplicateExists = await context.LeaveTypes.AnyAsync(x => !x.IsDeleted &&
+        var duplicateExists = await context.LeaveTypes.AnyAsync(x =>
+            !x.IsDeleted &&
             (x.Name.ToLower() == normalizedName.ToLower() ||
              x.Code.ToLower() == normalizedCode.ToLower()));
 
@@ -51,7 +62,7 @@ public class LeaveTypeService(AppDbContext context) : ILeaveTypeService
             IsActive = true,
             IsDeleted = false,
             GenderEligibility = dto.GenderEligibility,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = businessTime.UtcNow
         };
 
         context.LeaveTypes.Add(leaveType);
@@ -70,7 +81,12 @@ public class LeaveTypeService(AppDbContext context) : ILeaveTypeService
         var normalizedName = dto.Name.Trim();
         var normalizedCode = dto.Code.Trim();
 
-        var duplicateExists = await context.LeaveTypes.AnyAsync(x => x.Id != id && !x.IsDeleted && (x.Name.ToLower() == normalizedName.ToLower() || x.Code.ToLower() == normalizedCode.ToLower()));
+        var duplicateExists = await context.LeaveTypes.AnyAsync(x =>
+            x.Id != id &&
+            !x.IsDeleted &&
+            (x.Name.ToLower() == normalizedName.ToLower() ||
+             x.Code.ToLower() == normalizedCode.ToLower()));
+
         if (duplicateExists)
         {
             return ApiResponse<LeaveTypeResponseDto>.Error("A leave type with the same name or code already exists.", statusCode: 409);
@@ -82,7 +98,7 @@ public class LeaveTypeService(AppDbContext context) : ILeaveTypeService
         leaveType.IsPaid = dto.IsPaid;
         leaveType.IsActive = dto.IsActive;
         leaveType.GenderEligibility = dto.GenderEligibility;
-        leaveType.UpdatedAt = DateTime.UtcNow;
+        leaveType.UpdatedAt = businessTime.UtcNow;
 
         await context.SaveChangesAsync();
         return ApiResponse<LeaveTypeResponseDto>.Success(MapToResponse(leaveType), "Leave type updated successfully.");
@@ -108,7 +124,7 @@ public class LeaveTypeService(AppDbContext context) : ILeaveTypeService
 
         leaveType.IsDeleted = true;
         leaveType.IsActive = false;
-        leaveType.UpdatedAt = DateTime.UtcNow;
+        leaveType.UpdatedAt = businessTime.UtcNow;
 
         await context.SaveChangesAsync();
         return ApiResponse<int?>.Success(leaveType.Id, "Leave type deleted successfully.");
